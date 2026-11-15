@@ -169,6 +169,7 @@ docker compose down
 | `ENDPOINT_DDNS` | Target WireGuard endpoint DDNS URL | `xxxxxxx.glddns.com` | Required |
 | `ENDPOINT_PORT` | Target WireGuard endpoint port | `58120` | Required |
 | `DNS_CHECK_INTERVAL` | How often to check for DNS changes | `5m`, `10m`, `1h` | `5m` |
+| `CONTAINER_NAME` | Docker container name; only needed when [running multiple relays](#running-multiple-relays-on-one-server) | `wg-udp-relay-2` | `wg-udp-relay` |
 
 **Important Note on DNS_CHECK_INTERVAL:** For glddns.com DDNS servers, it is not advised to set the check interval lower than 5 minutes to avoid excessive DNS queries and potential rate limiting.
 
@@ -178,6 +179,28 @@ The `docker-compose.yml` file uses `network_mode: host` to allow the container t
 - Bind to any port on the host machine
 - Access the host's network interfaces directly
 - Support dynamic port configuration
+
+### Running Multiple Relays on One Server
+
+Each relay forwards to a single endpoint. To relay to more than one endpoint from the same server, run one relay per endpoint, each from its own directory:
+
+```bash
+cd /opt
+git clone https://github.com/RemoteToHome-io/wg-udp-relay.git wg-udp-relay-2
+cd wg-udp-relay-2
+cp .env.example .env
+```
+
+In the additional relay's `.env`, set:
+- `CONTAINER_NAME` to a unique name (e.g. `wg-udp-relay-2`)
+- `LISTEN_PORTS` to ports that no other relay on the server is using
+- `ENDPOINT_DDNS` and `ENDPOINT_PORT` to that relay's endpoint
+
+Then start it with `docker compose up -d`.
+
+- Each relay runs in its own container with its own logs, and can be stopped or restarted without affecting the others.
+- If two relays are given the same listen port, the one started second logs `bind: address already in use` and `docker compose ps` shows it as `Restarting`. The relay already using the port keeps working.
+- The [Performance Optimization](#performance-optimization) settings are system-wide, so they only need to be applied once per server. Run that section's `docker compose restart` step in each relay's directory.
 
 ## WireGuard Client Configuration
 
