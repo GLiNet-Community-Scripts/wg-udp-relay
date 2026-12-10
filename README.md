@@ -1,12 +1,12 @@
 # WireGuard UDP Relay
 
-A lightweight, high-performance UDP relay server designed for WireGuard VPN tunnels used **in self-hosted VPN setups**. This tool is specifically designed to help with personal (often home-based) VPN router setups that may have a VPN server hosted on a residential ISP with a dynamic home IP address (**e.g. self-hosted VPNs using GL.iNet routers**).  It helps route WireGuard packets through intermediate servers, useful for bypassing restrictive networks or optimizing routing paths, especially from travel countries that may have poor international connection paths to your VPN server host country.
+A lightweight, high-performance UDP relay server designed for WireGuard or other UDP VPN tunnels used **in self-hosted VPN setups**. This tool is specifically designed to help with personal (often home-based) VPN router setups that may have a VPN server hosted on a residential ISP with a dynamic home IP address (**e.g. self-hosted VPNs using GL.iNet routers**).  It helps route WireGuard packets through intermediate servers, useful for bypassing restrictive networks or optimizing routing paths, especially from travel countries that may have poor international connection paths to your VPN server host country.
 
-While the relay was designed with WireGuard in mind, it functions the same for **any type of UDP-based VPN tunnel**.  This can be used with **WireGuard, AmneziaWG (v1/v2), OpenVPN UDP, Hysteria2, etc.**
+While the relay was designed with WireGuard in mind, it functions the same for **any type of UDP-based VPN tunnel**.  This can be used with **WireGuard, AmneziaWG (v1/v2/v3.1), OpenVPN UDP, Hysteria2, etc.**
 
 **Important security note:**
 
-This type of relay intentionally does not have the ability to decrypt or modify the VPN tunnel traffic (it does not have access to the client/server decryption keys) so you do not have to expose your unencrypted data stream to the cloud. It simply allows you to "bounce" the encrypted tunnel via a public server to assist with international routing performance or bypass endpoint restrictions.  This relay also features the ability to listen on multiple ports on the intermediate relay server and then forward to a different endpoint server port, so you could send your VPN client traffic on ports such as 443/UDP to make it appear more like HTTPS/3 QUIC UDP traffic or 3478/UDP for STUN/TURN, which can help bypass port restrictions and some types of throttling on a local travel/client network.
+This type of relay intentionally *does not* have the ability to decrypt or modify the VPN tunnel traffic (it does not have access to the client/server decryption keys) so you do not have to expose your unencrypted data stream to the cloud. It simply allows you to "bounce" the encrypted tunnel via a public server to assist with international routing performance or bypass endpoint restrictions.  It operates by re-routing the encrypted packet stream.  This relay also features the ability to listen on multiple ports on the intermediate relay server and then forward to a different endpoint server port, so you could send your VPN client traffic on ports such as 443/UDP to make it appear more like HTTPS/3 QUIC UDP traffic or 3478/UDP for STUN/TURN, which can help bypass port restrictions and some types of throttling on a local travel/client network.
 
 ## To-do / coming soon:
 - Anycast routing - explore adding Anycast support with Vultr or DigitalOcean
@@ -147,12 +147,14 @@ ENDPOINT_PORT=58120
 docker compose up -d
 ```
 
-5. View logs:
+5. Apply the relay performance tuning (required for full throughput) — see [Performance Optimization](#performance-optimization).
+
+6. View logs:
 ```bash
 docker compose logs -f
 ```
 
-6. Stop the relay:
+7. Stop the relay:
 ```bash
 docker compose down
 ```
@@ -167,6 +169,7 @@ docker compose down
 | `ENDPOINT_DDNS` | Target WireGuard endpoint DDNS URL | `xxxxxxx.glddns.com` | Required |
 | `ENDPOINT_PORT` | Target WireGuard endpoint port | `58120` | Required |
 | `DNS_CHECK_INTERVAL` | How often to check for DNS changes | `5m`, `10m`, `1h` | `5m` |
+| `CONTAINER_NAME` | Docker container name; only needed when [running multiple relays](#running-multiple-relays-on-one-server) | `wg-udp-relay-2` | `wg-udp-relay` |
 
 **Important Note on DNS_CHECK_INTERVAL:** For glddns.com DDNS servers, it is not advised to set the check interval lower than 5 minutes to avoid excessive DNS queries and potential rate limiting.
 
@@ -177,14 +180,36 @@ The `docker-compose.yml` file uses `network_mode: host` to allow the container t
 - Access the host's network interfaces directly
 - Support dynamic port configuration
 
+### Running Multiple Relays on One Server
+
+Each relay forwards to a single endpoint. To relay to more than one endpoint from the same server, run one relay per endpoint, each from its own directory:
+
+```bash
+cd /opt
+git clone https://github.com/RemoteToHome-io/wg-udp-relay.git wg-udp-relay-2
+cd wg-udp-relay-2
+cp .env.example .env
+```
+
+In the additional relay's `.env`, set:
+- `CONTAINER_NAME` to a unique name (e.g. `wg-udp-relay-2`)
+- `LISTEN_PORTS` to ports that no other relay on the server is using
+- `ENDPOINT_DDNS` and `ENDPOINT_PORT` to that relay's endpoint
+
+Then start it with `docker compose up -d`.
+
+- Each relay runs in its own container with its own logs, and can be stopped or restarted without affecting the others.
+- If two relays are given the same listen port, the one started second logs `bind: address already in use` and `docker compose ps` shows it as `Restarting`. The relay already using the port keeps working.
+- The [Performance Optimization](#performance-optimization) settings are system-wide, so they only need to be applied once per server. Run that section's `docker compose restart` step in each relay's directory.
+
 ## WireGuard Client Configuration
 
-To use the relay, you need to update your WireGuard client configuration to point to the relay server instead of connecting directly to your WireGuard endpoint.
+To use the relay, you need to update your WireGuard client configuration to point to the relay server instead of connecting directly to your WireGuard endpoint.  We suggest copying your existing config profile to a new one with the just the change and giving it a clear name so it's easy to switch between the original and relay profiles.
 
 ### Scenario
 
 - **Original WireGuard Server**: `xxxxxxx.glddns.com:58120`
-- **Relay VPS**: `relay-vps.example.com` (or VPS IP address)
+- **Relay VPS**: `relay-vps.example.com` (or the relay VPS IP address)
 - **Relay Listen Port**: `443` (use HTTPS/3 QUIC UDP port to bypass restrictions)
 
 ### Configuration Change
@@ -219,8 +244,11 @@ PersistentKeepalive = 25
 
 ### What Changed?
 
-1. **Endpoint hostname**: Changed from `xxxxxxx.glddns.com` to `relay-vps.example.com` (your relay VPS)
+1. **Endpoint hostname**: Changed from `xxxxxxx.glddns.com` to `relay-vps.example.com` (or the relay VPS IP address)
 2. **Endpoint port**: Changed from `58120` to `443` (the port your relay is listening on)
+
+**OPTIONAL**: As a "quick test" workaround on a GL.iNet router without editing your VPN client profiles, you can simply edit the router's Hosts file to temporarily hard-code your glddns.com url with the static IP of your relay.
+This will override the DDNS IP with your relay's IP.  See this [DDNS Quick Fix](https://remotetohome.io/blog/vpn-troubleshooting-ddns-failure-quick-fix/#ddns-quick-fix) post for an example of where to edit. NOTE: This will only work if you also have your relay listening on the same port as the original server endpoint.
 
 ### Why This Works
 
@@ -412,7 +440,7 @@ Client B  -->  Relay:443 (listening)    -->  endpoint:51820
 
 ### Container won't start
 - Check that `.env` file exists and is properly configured
-- Verify ports are not already in use: `sudo netstat -tulpn | grep <port>`
+- Verify ports are not already in use: `sudo netstat -tulpn | grep <port>` (if `netstat` is not found, install it with `sudo apt install net-tools`)
 - Check logs: `docker compose logs`
 
 ### Ports not accessible
@@ -422,7 +450,11 @@ Client B  -->  Relay:443 (listening)    -->  endpoint:51820
 
 ### Connection issues
 - Verify ENDPOINT_DDNS resolves correctly: `nslookup <domain>`
-- Check that target endpoint is reachable: `nc -zvu <endpoint> <port>`
+- Check the relay logs while a client is trying to connect: `docker compose logs | grep -E "New session|Session timeout|Error reading from target"`
+  - `Session timeout` about 3 minutes after each `New session`, repeating while the client keeps retrying: the endpoint never answered the relay.
+  - `Error reading from target ... connection refused` right after each `New session`: the endpoint rejected that port.
+  - Either way, compare `ENDPOINT_DDNS` and `ENDPOINT_PORT` with the endpoint that works when the client connects directly. A mistyped port produces exactly these symptoms.
+  - Don't use `nc -zvu` to test the endpoint: it reports success even when nothing is listening on that UDP port.
 - Review relay logs for error messages
 - Check for DNS change detection messages in logs
 
